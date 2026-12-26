@@ -58,10 +58,24 @@ static int ashmem_mmap(struct file *file, struct vm_area_struct *vma)
 	int ret = 0;
 
 	mutex_lock(&asma->lock);
-	if (!asma->size) {
+	if (!asma->size || vma->vm_end - vma->vm_start > PAGE_ALIGN(asma->size)) {
 		ret = -EINVAL;
 		goto out;
 	}
+
+	/* a region set read-only must not be mapped, or later remapped, writable */
+	if ((vma->vm_flags & ~calc_vm_prot_bits(asma->prot_mask, 0)) &
+	    calc_vm_prot_bits(PROT_READ | PROT_WRITE | PROT_EXEC, 0)) {
+		ret = -EPERM;
+		goto out;
+	}
+	if (!(asma->prot_mask & PROT_READ))
+		vm_flags_clear(vma, VM_MAYREAD);
+	if (!(asma->prot_mask & PROT_WRITE))
+		vm_flags_clear(vma, VM_MAYWRITE);
+	if (!(asma->prot_mask & PROT_EXEC))
+		vm_flags_clear(vma, VM_MAYEXEC);
+
 	if (!asma->file) {
 		struct file *vmfile = shmem_file_setup(asma->name, asma->size,
 						       vma->vm_flags);
@@ -151,7 +165,13 @@ static long ashmem_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		ret = 0;
 		break;
 	case ASHMEM_GET_FILE_ID: {
-		unsigned long id = (unsigned long)asma;
+		unsigned long id;
+
+		mutex_lock(&asma->lock);
+		id = asma->file ? file_inode(asma->file)->i_ino : 0;
+		mutex_unlock(&asma->lock);
+		if (!id)
+			return -EINVAL;
 		ret = copy_to_user((void __user *)arg, &id, sizeof(id)) ? -EFAULT : 0;
 		break;
 	}
@@ -259,7 +279,7 @@ long ashmem_memfd_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	case ASHMEM_PURGE_ALL_CACHES:
 		return 0;
 	case ASHMEM_GET_FILE_ID: {
-		unsigned long id = (unsigned long)file_inode(file);
+		unsigned long id = file_inode(file)->i_ino;
 		if (copy_to_user((void __user *)arg, &id, sizeof(id)))
 			return -EFAULT;
 		return 0;
@@ -273,4 +293,4 @@ EXPORT_SYMBOL_GPL(ashmem_memfd_ioctl);
 module_init(ashmem_compat_init);
 module_exit(ashmem_compat_exit);
 MODULE_LICENSE("GPL");
-MODULE_DESCRIPTION("C /dev/ashmem compatibility driver for Linux 6.12");
+MODULE_DESCRIPTION("C /dev/ashmem compatibility driver ");
